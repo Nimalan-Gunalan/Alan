@@ -20,17 +20,39 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && $_POST['action'] == 'schedule') {
     $complaint   = db_escape(sanitize_input($_POST['chief_complaint']));
     $fee         = (float)$_POST['consultation_fee'];
 
-    // Note: Missing check that $patient_id and $doctor_id belong to $tenant_id!
-    $sql = "INSERT INTO appointments "
-         . "(tenant_id, patient_id, doctor_id, appointment_date, visit_type, status, chief_complaint, consultation_fee) "
-         . "VALUES ($tenant_id, $patient_id, $doctor_id, '$appt_date', '$visit_type', 'scheduled', '$complaint', $fee)";
+    // MED-102: Verify the submitted patient_id and doctor_id belong to the logged-in tenant.
+    $patient_ok = db_fetch_all(db_query(
+        "SELECT id FROM patients WHERE id = $patient_id AND tenant_id = $tenant_id LIMIT 1"
+    ));
+    $doctor_ok = db_fetch_all(db_query(
+        "SELECT id FROM users WHERE id = $doctor_id AND tenant_id = $tenant_id LIMIT 1"
+    ));
 
-    if (db_query($sql)) {
-        $notice = 'Appointment scheduled.';
+    if (count($patient_ok) != 1 || count($doctor_ok) != 1) {
+        $notice = 'Could not schedule appointment: patient or doctor not found for this clinic.';
     } else {
-        $notice = 'Could not schedule appointment.';
+        $sql = "INSERT INTO appointments "
+             . "(tenant_id, patient_id, doctor_id, appointment_date, visit_type, status, chief_complaint, consultation_fee) "
+             . "VALUES ($tenant_id, $patient_id, $doctor_id, '$appt_date', '$visit_type', 'scheduled', '$complaint', $fee)";
+
+        if (db_query($sql)) {
+            $notice = 'Appointment scheduled.';
+        } else {
+            $notice = 'Could not schedule appointment.';
+        }
     }
 }
+
+// MED-102: Summary bar - scheduled appointment count and projected consultation fees (current tenant only).
+$summary_rows = db_fetch_all(db_query(
+    "SELECT COUNT(*) AS total_scheduled, COALESCE(SUM(consultation_fee), 0) AS projected_fees "
+    . "FROM appointments "
+    . "WHERE tenant_id = $tenant_id AND status = 'scheduled'"
+));
+$summary = isset($summary_rows[0]) ? $summary_rows[0] : array('total_scheduled' => 0, 'projected_fees' => 0);
+
+// MED-102: Quick filter for follow-up visits (only 'follow_up' is accepted).
+$filter_visit_type = (isset($_GET['visit_type']) && $_GET['visit_type'] === 'follow_up') ? 'follow_up' : '';
 
 $filter_status = isset($_GET['status']) ? db_escape($_GET['status']) : '';
 $sql = "SELECT a.*, p.mrn, p.first_name, p.last_name, u.full_name AS doctor_name "
@@ -41,6 +63,9 @@ $sql = "SELECT a.*, p.mrn, p.first_name, p.last_name, u.full_name AS doctor_name
 
 if ($filter_status != '') {
     $sql .= " AND a.status = '$filter_status'";
+}
+if ($filter_visit_type != '') {
+    $sql .= " AND a.visit_type = '$filter_visit_type'";
 }
 $sql .= " ORDER BY a.appointment_date DESC";
 
@@ -59,6 +84,18 @@ $appointments = db_fetch_all(db_query($sql));
     <?php if ($notice != ''): ?>
         <p><strong><?php echo htmlspecialchars($notice); ?></strong></p>
     <?php endif; ?>
+
+    <!-- MED-102: Summary bar -->
+    <p>
+        <strong>Scheduled appointments:</strong> <?php echo (int)$summary['total_scheduled']; ?>
+        | <strong>Projected consultation fees:</strong> $<?php echo number_format((float)$summary['projected_fees'], 2); ?>
+        | <strong>Filter:</strong>
+        <?php if ($filter_visit_type == 'follow_up'): ?>
+            <a href="appointments.php">All visit types</a> | Follow-ups only
+        <?php else: ?>
+            All visit types | <a href="appointments.php?visit_type=follow_up">Follow-ups only</a>
+        <?php endif; ?>
+    </p>
 
     <table border="1" cellpadding="6">
         <tr>
